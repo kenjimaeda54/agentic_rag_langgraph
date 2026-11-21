@@ -38,7 +38,7 @@ docs_split = text_splitter.split_documents(docs_list)
 #     embedding=embeddings,
 #     persist_directory="./.chroma_db"
 # )
-
+#
 retriever = Chroma(
     collection_name="chroma_rag",
     embedding_function=embeddings,
