@@ -1,12 +1,13 @@
-# Corrective RAG com LangGraph
+# CRAG com roteamento adaptativo (LangGraph)
 
-Projeto de estudo de **Corrective RAG (CRAG)** (Yan et al., 2024): um pipeline RAG que não confia cegamente nos documentos recuperados — ele **avalia** a relevância de cada documento e, se necessário, **corrige** a recuperação fazendo busca na web.
+Projeto de estudo de **Corrective RAG (CRAG)** (Yan et al., 2024) com um **roteador inicial** que escolhe a fonte da pergunta (web ou vectorstore) antes da recuperação. O pipeline não confia cegamente nos documentos recuperados — ele **avalia** a relevância de cada documento e, se necessário, **corrige** a recuperação fazendo busca na web. O roteamento de entrada é inspirado no Adaptive RAG (Jeong et al., 2024); o núcleo corretivo continua sendo CRAG.
 
-## RAG simples vs CRAG (resumo rápido)
+## RAG simples vs CRAG com roteamento (resumo rápido)
 
 | | RAG simples | CRAG (este projeto) |
 |---|---|---|
-| Recuperação | Recupera documentos | Recupera documentos |
+| Roteamento inicial | — (sempre recupera) | **Roteador (`RouterQuery`)** decide `websearch` vs. `vectorstore` antes de tudo |
+| Recuperação | Recupera documentos | Recupera documentos (quando roteado para `vectorstore`) |
 | Avaliação | — (confia cegamente no retriever) | **Grada cada documento** (`grade_documents` + `GradeDocuments`) |
 | Correção | — | Se algo for rejeitado, **busca na web** (Tavily) antes de gerar |
 | Geração | Joga tudo no prompt | Usa só os documentos relevantes (+ resultados da web, se houver) |
@@ -14,15 +15,13 @@ Projeto de estudo de **Corrective RAG (CRAG)** (Yan et al., 2024): um pipeline R
 
 > O paper original do CRAG tem ainda um terceiro estágio ("knowledge refinement", que reescreve/limpa os resultados da web) que este projeto **não** implementa — o anexo dos resultados da web no nó `web_search` já cobre o básico.
 
-> O paper original do CRAG tem ainda um terceiro estágio ("knowledge refinement", que reescreve/limpa os resultados da web) que este projeto **não** implementa — o anexo dos resultados da web no nó `web_search` já cobre o básico.
-
 ## RAG, CRAG, Self-RAG e Adaptive RAG — qual a diferença?
 
 Todos atacam o mesmo problema — RAG "ingênuo" recupera documentos ruins e gera respostas sem checagem — mas resolvem de formas diferentes:
 
-| | RAG simples | CRAG (este projeto) | Self-RAG (Asai et al., 2024) | Adaptive RAG (Jeong et al., 2024) |
+| | RAG simples | CRAG + roteamento (este projeto) | Self-RAG (Asai et al., 2024) | Adaptive RAG (Jeong et al., 2024) |
 |---|---|---|---|---|
-| Quando recupera | Sempre, toda pergunta | Sempre, toda pergunta | O **próprio LLM decide** via token `[Retrieve]`/`[No Retrieve]` | Um **roteador inicial** classifica a pergunta: sem busca, busca única ou busca iterativa |
+| Quando recupera | Sempre, toda pergunta | **Roteador inicial** decide `websearch` vs. `vectorstore`; se vectorstore, recupera sempre | O **próprio LLM decide** via token `[Retrieve]`/`[No Retrieve]` | Um **roteador inicial** classifica a pergunta: sem busca, busca única ou busca iterativa |
 | Quem avalia os documentos | Ninguém | **Graders externos** (chains separadas) | O próprio LLM emite `[Relevant]`/`[Irrelevant]` no output | Graders externos (na versão com LangGraph) |
 | Quem avalia a resposta | Ninguém | **Graders externos**: alucinação + answer grader | O próprio LLM emite `[Supported]`/`[Useful]` enquanto gera | Graders de hallucination/answer (mesma mecânica do CRAG) |
 | Correção quando algo falha | — | O **grafo desvia**: web search (Tavily), retry de geração | O modelo regenera e escolhe o melhor segmento pontuado pelos próprios tokens | Conforme a rota: retry com web search, decompor a pergunta, etc. |
@@ -35,13 +34,17 @@ Todos atacam o mesmo problema — RAG "ingênuo" recupera documentos ruins e ger
 
 **Adaptive RAG**, por sua vez, é ortogonal aos dois: o foco dele é **decidir o esforço de recuperação antes de começar** — perguntas simples passam sem busca, médias usam retrieval normal, difíceis entram em loop iterativo. Os graders pós-recuperação são emprestados do CRAG/Self-RAG.
 
+> 🚪 **Roteamento neste projeto**: o `RouterQuery` implementa um roteamento *simples* (duas vias: websearch ou vectorstore), análogo ao roteador do Adaptive RAG, mas sem as três categorias de esforço (sem busca / busca única / busca iterativa). Ele decide apenas a **fonte** inicial; depois disso, o pipeline segue como CRAG. É por isso que o projeto se chama "CRAG com roteamento adaptativo" — o núcleo é CRAG, a entrada é inspirada no Adaptive RAG.
+
 > 📌 **Nota do curso**: este módulo foi apresentado como "Self-RAG", mas o código implementado é tecnicamente **CRAG** — graders externos + correção pelo grafo, exatamente como no paper do CRAG. A diferença para Self-RAG canônico está na tabela acima (quem avalia: chains externas vs. o próprio modelo).
 
-> 🔭 **Evolução planejada**: o projeto vai incorporar as outras estratégias — Adaptive RAG (roteamento por complexidade da pergunta) e uma emulação de Self-RAG (o próprio LLM emitindo os julgamentos em uma única geração) — para comparar os três na prática.
+> 🔭 **Evolução planejada**: o roteamento adaptativo de entrada já está implementado; falta levar o Adaptive RAG mais longe (roteamento por complexidade da pergunta, com busca multi-passo/query rewrite) e adicionar uma emulação de Self-RAG (o próprio LLM emitindo os julgamentos em uma única geração) para comparar as estratégias na prática.
 
 ## Visão geral do grafo
 
 ![Grafo do projeto](graph/graph.png)
+
+> O ponto de entrada é condicional: o `__start__` ramifica para `retrieve` (vectorstore) ou `websearch` conforme o `RouterQuery`. As arestas tracejadas sem label do `__start__` correspondem a essas duas rotas.
 
 ## Estrutura do projeto
 
@@ -58,6 +61,7 @@ Todos atacam o mesmo problema — RAG "ingênuo" recupera documentos ruins e ger
 │   │   ├── web_search.py
 │   │   └── generate.py
 │   └── chains/                 # chains LLM (prompt | llm | parser)
+│       ├── router_query.py           # roteador inicial: websearch vs. vectorstore
 │       ├── retrieval_grader.py
 │       ├── grade_hallucinations.py   # a geração está fundamentada nos docs?
 │       ├── grade_answer.py           # a geração resolve a pergunta?
@@ -90,7 +94,35 @@ class GraphState(TypedDict):
 
 Todo nó recebe o estado e devolve só as chaves que quer atualizar — o LangGraph faz o merge.
 
-### 3. Nó `retrieve` (`graph/nodes/retrieve.py`)
+### 3. Roteador inicial (`graph/chains/router_query.py`) — escolha da fonte
+
+Antes de qualquer recuperação, o grafo pergunta ao LLM qual fonte usar: **vectorstore** (a base local, sobre agents / prompt engineering / adversarial attacks) ou **websearch** (qualquer outro assunto). A saída é estruturada — `RouterQuery.datasource` é um `Literal["websearch", "vectorstore"]`.
+
+```python
+class RouterQuery(BaseModel):
+    datasource: Literal["websearch", "vectorstore"]
+
+question_router = router_prompt | llm.with_structured_output(RouterQuery)
+```
+
+Em `graph/graph.py`, essa decisão é o **ponto de entrada condicional**:
+
+```python
+def router_entry_point(state: GraphState) -> str:
+    router_query = question_router.invoke({"question": state["question"]})
+    if router_query.datasource == WEB_SEARCH:
+        return WEB_SEARCH
+    return RETRIEVE
+
+workflow.set_conditional_entry_point(
+    router_entry_point,
+    path_map={WEB_SEARCH: WEB_SEARCH, RETRIEVE: RETRIEVE}
+)
+```
+
+> ⚠️ Quando o roteador escolhe `websearch`, a pergunta vai direto para a web — sem passar por `retrieve` nem `grade_documents`. Por isso o nó `web_search` lê `state.get("documents", [])`: nesse caminho a chave `documents` ainda não existe no estado. A constante `VECTOR_STORE` existe em `consts.py`, mas quem rotula o nó no `path_map` é `RETRIEVE`.
+
+### 4. Nó `retrieve` (`graph/nodes/retrieve.py`)
 
 Pega `question` do estado e consulta o retriever do Chroma:
 
@@ -100,7 +132,7 @@ docs = retriever.invoke(question)
 
 Retorna `{"question": ..., "documents": docs}`.
 
-### 4. Nó `grade_documents` (`graph/nodes/grade_documents.py`) — o "corretivo" do CRAG
+### 5. Nó `grade_documents` (`graph/nodes/grade_documents.py`) — o "corretivo" do CRAG
 
 **Este nó decide o caminho do grafo: consultar a web ou usar só o que já temos de documentos.** Ele garante que a geração final só use documentos realmente relevantes — os irrelevantes são descartados e, se algo foi descartado, a busca na web é acionada para complementar.
 
@@ -114,7 +146,7 @@ Aqui está a diferença de um RAG simples:
 score = retrieval_grader.invoke({"document": document.page_content, "question": question})
 ```
 
-### 5. Aresta condicional (`graph/graph.py`)
+### 6. Aresta condicional (`graph/graph.py`)
 
 ```python
 workflow.add_conditional_edges(
@@ -127,11 +159,19 @@ workflow.add_conditional_edges(
 - `web_search == True` → vai para o nó `web_search` (correção).
 - `web_search == False` → vai direto para `generate`.
 
-### 6. Nó `web_search` (`graph/nodes/web_search.py`)
+### 7. Nó `web_search` (`graph/nodes/web_search.py`)
 
-Busca na web com **Tavily** (`max_results=3`), junta os conteúdos dos resultados e os converte em um `Document` — porque o `GraphState` espera `list[Document]`. Esse documento da web é **anexado** à lista de documentos existente.
+Busca na web com **Tavily** (`max_results=3`), junta os conteúdos dos resultados e os converte em um `Document` — porque o `GraphState` espera `list[Document]`. Esse documento da web é **anexado** à lista de documentos existente:
 
-### 7. Nó `generate` (`graph/nodes/generate.py`)
+```python
+documents = state.get("documents", [])
+...
+return {"question": question, "documents": documents}
+```
+
+> ⚠️ O `.get("documents", [])` é necessário porque, quando o roteador inicial escolhe `websearch`, o grafo chega aqui sem ter passado pelo `retrieve` — a chave `documents` ainda não existe no estado.
+
+### 8. Nó `generate` (`graph/nodes/generate.py`)
 
 Chama a `generation_chain` com a pergunta e todos os documentos sobreviventes:
 
@@ -139,7 +179,7 @@ Chama a `generation_chain` com a pergunta e todos os documentos sobreviventes:
 generation = generation_chain.invoke({"question": question, "context": documents})
 ```
 
-### 8. Verificação da geração — a segunda metade do CRAG (`graph/graph.py`)
+### 9. Verificação da geração — a segunda metade do CRAG (`graph/graph.py`)
 
 Depois de gerar, o grafo **não termina direto**: uma aresta condicional avalia a resposta em duas etapas:
 
@@ -172,16 +212,17 @@ workflow.add_conditional_edges(
 
 > Também há um `add_edge(WEB_SEARCH, GENERATE)` logo depois: após buscar na web, o fluxo sempre passa pelo `generate` novamente — é isso que fecha os loops de correção.
 
-### 9. Chains LLM (`graph/chains/`)
+### 10. Chains LLM (`graph/chains/`)
 
+- **`router_query.py`** — roteador inicial: `llm.with_structured_output(RouterQuery)` devolve `{"datasource": "websearch"|"vectorstore"}`.
 - **`retrieval_grader.py`** — prompt de grader + `llm.with_structured_output(GradeDocuments)` para forçar a resposta `{"binary_score": "yes"|"no"}`.
 - **`grade_hallucinations.py`** — avalia se a geração é fundamentada nos documentos recuperados; saída estruturada `GradeHallucinations` (`binary_score: str`, "yes"/"no").
 - **`grade_answer.py`** — avalia se a geração endereça a pergunta do usuário; saída estruturada `GradeAnswer` (`binary_score: bool`).
 - **`generation.py`** — prompt clássico de RAG ("Use the following pieces of retrieved context...") com `StrOutputParser`.
 
-Ambas usam o modelo `z-ai/glm-5.3-flash` via `langchain-openrouter`.
+Todas usam o modelo `z-ai/glm-5.3-flash` via `langchain-openrouter`.
 
-### 10. Entrypoint (`main.py`)
+### 11. Entrypoint (`main.py`)
 
 ```python
 app = workflow.compile()
@@ -205,7 +246,7 @@ OPEN_ROUTER_API_KEY=sua-chave-do-openrouter
 TAVILY_API_KEY=sua-chave-do-tavily
 ```
 
-A Tavily só é usada quando o grader rejeita algum documento; a OpenRouter, em todas as chains.
+A Tavily é usada quando o roteador inicial escolhe `websearch` **ou** quando o grader rejeita algum documento; a OpenRouter, em todas as chains.
 
 ### 3. Fazer a ingestão (uma vez)
 
@@ -223,13 +264,13 @@ Depois comente novamente (ou crie um `if __name__ == "__main__":` para o bloco),
 uv run main.py
 ```
 
-Saída esperada:
+Saída esperada (quando o roteador escolhe o vectorstore — para "what is pizza" ele escolhe `websearch` e o estado chega à geração sem `documents` do Chroma):
 
 ```python
 {'question': 'What is agent memory?', 'generation': '...', 'web_search': False, 'documents': [...]}
 ```
 
-### 10. `__all__` no `graph/nodes/__init__.py`
+### 5. `__all__` no `graph/nodes/__init__.py`
 
 ```python
 from graph.nodes.grade_documents import grade_documents
@@ -251,6 +292,6 @@ O `__init__.py` re-exporta os nós para que `graph/graph.py` possa fazer `from g
 - **`documents` vs `context`**: o estado do grafo usa `documents` (lista de `Document`s); o prompt da generation chain usa o placeholder `{context}`. A regra é única: a chave do dict no `.invoke()` precisa bater com o nome da variável entre `{}` no template. O nó é quem faz a ponte entre os dois nomes.
 - **Grader no singular**: `retrieval_grader` avalia um documento por vez (`{document}`), por isso o nó `grade_documents` faz um loop.
 - **`from_tiktoken_encoder`**: o splitter mede os chunks em tokens (via tiktoken), não em caracteres.
-- **Duas conditional edges, dois papéis**: a de `grade_documents` decide a *fonte* do contexto (web ou docs); a de `generate` decide o *destino* da resposta (fim, retry ou web). É assim que o CRAG implementa os dois loops de correção.
-- **Cuidado com `add_edge` redundante**: existia um `add_edge(GENERATE, END)` junto com a conditional edge de `generate`. A edge incondicional criava uma seta sem label para `__end__` que duplicava o caminho `useful` no mermaid — foi removida.
+- **Três pontos de decisão, papéis distintos**: o `set_conditional_entry_point` (`router_entry_point`) escolhe a *fonte inicial* (web ou vectorstore); a condicional de `grade_documents` decide a *fonte de correção* (web ou docs); a de `generate` decide o *destino* da resposta (fim, retry ou web). O roteador inicial e o `grade_documents` são decisões diferentes: um acontece antes de qualquer recuperação e não olha documentos; o outro avalia docs já recuperados.
+- **Cuidado com `add_edge` redundante**: existe um `add_edge(GENERATE, END)` junto com a conditional edge de `generate`. A edge incondicional cria uma seta sem label para `__end__` que duplica o caminho `useful` no mermaid — pode ser removida sem mudar o comportamento (a condicional já cobre o fim).
 - O PNG do grafo (`graph.png`, na raiz) é gerado por `app.get_graph().draw_mermaid_png(...)`. Obs.: o renderizador embutido do LangGraph pode esconder o label `useful` (fica colado sob o nó `generate`); para conferir as arestas com labels, use o output de `app.get_graph().draw_mermaid()` direto no mermaid.live.
