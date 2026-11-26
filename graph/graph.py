@@ -3,7 +3,8 @@ from langgraph.graph import StateGraph
 
 from graph.chains.grade_answer import answer_grader
 from graph.chains.grade_hallucinations import hallucinations_grader
-from graph.consts import WEB_SEARCH, GENERATE, RETRIEVE, GRADE_DOCUMENTS
+from graph.chains.router_query import question_router
+from graph.consts import WEB_SEARCH, GENERATE, RETRIEVE, GRADE_DOCUMENTS, VECTOR_STORE
 from graph.nodes import web_search, retrieve, grade_documents, generate
 from graph.state import GraphState
 
@@ -15,6 +16,17 @@ def should_continue(state: GraphState) -> str:
         return WEB_SEARCH
     else:
         return GENERATE
+
+def router_entry_point(state: GraphState) -> str:
+    question = state["question"]
+    router_query = question_router.invoke({"question": question})
+
+    if router_query.datasource == WEB_SEARCH:
+        return WEB_SEARCH
+    else:
+        return  RETRIEVE
+
+
 
 def grade_generation_grounded_in_documents_and_question(state:GraphState) -> str:
     question = state["question"]
@@ -56,7 +68,14 @@ workflow.add_node(GRADE_DOCUMENTS, grade_documents)
 workflow.add_node(WEB_SEARCH, web_search)
 workflow.add_node(GENERATE, generate)
 
-workflow.set_entry_point(RETRIEVE)
+workflow.set_conditional_entry_point(
+    router_entry_point,
+    path_map= {
+        WEB_SEARCH: WEB_SEARCH,
+        RETRIEVE: RETRIEVE
+    }
+)
+
 workflow.add_edge(RETRIEVE, GRADE_DOCUMENTS)
 workflow.add_conditional_edges(
     GRADE_DOCUMENTS,
@@ -79,4 +98,4 @@ workflow.add_edge(WEB_SEARCH, GENERATE)
 workflow.add_edge(GENERATE, END)
 
 app = workflow.compile()
-#app.get_graph().draw_mermaid_png(output_file_path="graph.png")
+app.get_graph().draw_mermaid_png(output_file_path="graph.png")

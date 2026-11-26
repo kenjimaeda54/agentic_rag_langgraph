@@ -19,7 +19,7 @@ tavily = TavilySearch(
 def web_search(state: GraphState) -> Dict[str, Any]:
 
      question = state["question"]
-     documents = state["documents"]
+     documents = state.get("documents", [])
 
      tavily_web = tavily.invoke({"query": question})
      join_tavily_web = "\n".join([doc["content"] for doc in tavily_web["results"]])

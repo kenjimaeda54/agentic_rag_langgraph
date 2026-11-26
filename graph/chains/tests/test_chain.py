@@ -4,6 +4,7 @@ from graph.chains.generation import generation_chain
 from graph.chains.grade_answer import GradeAnswer, answer_grader
 from graph.chains.grade_hallucinations import hallucinations_grader, GradeHallucinations
 from graph.chains.retrieval_grader import GradeDocuments, retrieval_grader
+from graph.chains.router_query import question_router, RouterQuery
 from ingestion import retriever
 
 
@@ -85,3 +86,15 @@ def test_answer_grader_answer_no():
           {"generation": generation, "question": question}
      )
      assert not binary_code.binary_score
+
+def test_route_query_vectorstore():
+     question = "agent memory"
+     router_query: RouterQuery = question_router.invoke({"question": question})
+
+     assert router_query.datasource == "vectorstore"
+
+def test_route_query_web_search():
+     question = "what is pizza"
+     router_query: RouterQuery = question_router.invoke({"question": question})
+
+     assert router_query.datasource == "websearch"

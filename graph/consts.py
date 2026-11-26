@@ -1,4 +1,5 @@
-WEB_SEARCH = "web_search"
+WEB_SEARCH = "websearch"
 GRADE_DOCUMENTS = "grade_documents"
 RETRIEVE = "retrieve"
 GENERATE = "generate"
+VECTOR_STORE = "vector_store"
